@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NUI 손 인식 팀 게임</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="/socket.io/socket.io.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&display=swap');
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --red:#ef4444;--red-dim:#7f1d1d;--red-light:#fca5a5;
+  --blue:#3b82f6;--blue-dim:#1e3a8a;--blue-light:#93c5fd;
+  --bg:#09090f;--surface:#13131e;--surface2:#1c1c2b;
+  --border:rgba(255,255,255,0.07);--text:#f0f0f5;--muted:#666688;
+}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Noto Sans KR',sans-serif;overflow:hidden}
+
+/* ── 로비 ── */
+#lobby{
+  position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(ellipse at 30% 20%,#1a0a2e,transparent 60%),
+             radial-gradient(ellipse at 70% 80%,#0a1a3e,transparent 60%),var(--bg);
+  z-index:100;flex-direction:column;gap:24px;padding:24px;
+}
+.lobby-title{font-size:clamp(28px,5vw,52px);font-weight:900;letter-spacing:-1px;text-align:center;line-height:1.1}
+.lobby-title span{background:linear-gradient(90deg,var(--red),#f97316,var(--blue));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.lobby-box{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px 32px;width:100%;max-width:440px;display:flex;flex-direction:column;gap:16px}
+.lobby-box label{font-size:13px;color:var(--muted);margin-bottom:4px;display:block}
+.lobby-box input{width:100%;padding:10px 14px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:15px;font-family:inherit;outline:none}
+.lobby-box input:focus{border-color:rgba(255,255,255,0.2)}
+.team-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.team-btn{padding:14px;border-radius:10px;border:2px solid transparent;cursor:pointer;font-size:15px;font-weight:700;font-family:inherit;transition:all .15s;background:var(--surface2);color:var(--muted)}
+.team-btn.red{border-color:var(--red-dim);color:var(--red)}
+.team-btn.red.selected{background:var(--red-dim);color:#fff;border-color:var(--red)}
+.team-btn.blue{border-color:var(--blue-dim);color:var(--blue)}
+.team-btn.blue.selected{background:var(--blue-dim);color:#fff;border-color:var(--blue)}
+.join-btn{padding:14px;border-radius:10px;border:none;background:linear-gradient(135deg,#7c3aed,#2563eb);color:#fff;font-size:16px;font-weight:700;font-family:inherit;cursor:pointer;transition:opacity .2s}
+.join-btn:hover{opacity:.9}
+.join-btn:disabled{opacity:.4;cursor:default}
+
+/* ── 게임 레이아웃 ── */
+#game{display:none;flex-direction:column;height:100vh;padding:8px;gap:8px}
+#game.visible{display:flex}
+
+/* 상단 HUD */
+#hud{display:flex;align-items:center;gap:8px;height:52px;flex-shrink:0}
+.hud-team{flex:1;display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 14px;min-width:0}
+.hud-team.red{border-color:rgba(239,68,68,.3)}
+.hud-team.blue{border-color:rgba(59,130,246,.3);flex-direction:row-reverse}
+.team-score{font-size:28px;font-weight:900;line-height:1}
+.team-score.red{color:var(--red)}
+.team-score.blue{color:var(--blue)}
+.team-label{font-size:12px;color:var(--muted);line-height:1.3}
+.team-label strong{display:block;font-size:14px;color:var(--text)}
+.hud-center{display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0}
+#timer{font-size:26px;font-weight:900;color:var(--text);line-height:1;min-width:60px;text-align:center}
+#timer.urgent{color:var(--red);animation:pulse .5s infinite alternate}
+@keyframes pulse{from{opacity:1}to{opacity:.5}}
+#phase-badge{font-size:11px;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:3px 10px}
+
+/* 메인 영역: 필드 + 카메라 */
+#main-area{display:flex;gap:8px;flex:1;min-height:0}
+#field-wrap{position:relative;flex:1;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;min-width:0}
+#fieldCanvas{position:absolute;inset:0;width:100%;height:100%}
+
+#cam-panel{width:220px;flex-shrink:0;display:flex;flex-direction:column;gap:8px}
+#cam-wrap{position:relative;aspect-ratio:4/3;background:#050508;border-radius:10px;overflow:hidden;border:1px solid var(--border)}
+#videoEl{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:0}
+#handCanvas{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1)}
+.cam-label{font-size:11px;color:var(--muted);text-align:center}
+
+#player-list{flex:1;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow-y:auto;padding:10px}
+#player-list h3{font-size:12px;color:var(--muted);margin-bottom:8px}
+.player-item{display:flex;align-items:center;gap:6px;font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)}
+.player-item:last-child{border:none}
+.player-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.player-dot.red{background:var(--red)}
+.player-dot.blue{background:var(--blue)}
+.pinch-indicator{margin-left:auto;font-size:10px;color:var(--muted)}
+.pinch-indicator.active{color:#facc15}
+
+.ctrl-btn{width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;transition:background .15s}
+.ctrl-btn:hover{background:rgba(255,255,255,0.05)}
+.ctrl-btn.start{background:linear-gradient(135deg,#166534,#15803d);border:none;color:#fff}
+
+/* 결과 오버레이 */
+#result-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:200;align-items:center;justify-content:center;flex-direction:column;gap:20px}
+#result-overlay.visible{display:flex}
+.result-box{background:var(--surface);border-radius:20px;padding:40px 48px;text-align:center;border:1px solid var(--border)}
+.result-winner{font-size:48px;font-weight:900;margin-bottom:8px}
+.result-winner.red{color:var(--red)}
+.result-winner.blue{color:var(--blue)}
+.result-winner.draw{color:var(--muted)}
+.result-scores{display:flex;gap:32px;justify-content:center;margin-top:16px}
+.rs{text-align:center}
+.rs-num{font-size:36px;font-weight:900}
+.rs-num.red{color:var(--red)}
+.rs-num.blue{color:var(--blue)}
+.rs-label{font-size:13px;color:var(--muted);margin-top:2px}
+.restart-btn{padding:14px 36px;border-radius:10px;border:none;background:var(--surface2);color:var(--text);font-size:16px;font-weight:700;cursor:pointer;font-family:inherit}
+.restart-btn:hover{background:rgba(255,255,255,.08)}
+
+/* 알림 토스트 */
+#toast{position:fixed;top:70px;left:50%;transform:translateX(-50%);background:rgba(255,255,255,.12);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:999px;padding:8px 20px;font-size:13px;color:var(--text);opacity:0;transition:opacity .3s;z-index:300;pointer-events:none;white-space:nowrap}
+#toast.show{opacity:1}
+
+@media(max-width:700px){
+  #cam-panel{width:160px}
+  .team-score{font-size:22px}
+  #timer{font-size:20px}
+}
+</style>
+</head>
+<body>
+
+<!-- 로비 -->
+<div id="lobby">
+  <div class="lobby-title"><span>NUI Hand Game</span><br>손 인식 팀 대전</div>
+  <div class="lobby-box">
+    <div>
+      <label>닉네임</label>
+      <input id="nameInput" placeholder="이름을 입력하세요" maxlength="10">
+    </div>
+    <div>
+      <label>팀 선택</label>
+      <div class="team-row">
+        <button class="team-btn red" onclick="selectTeam('red')">🔴 빨간팀</button>
+        <button class="team-btn blue" onclick="selectTeam('blue')">🔵 파란팀</button>
+      </div>
+    </div>
+    <button class="join-btn" id="joinBtn" disabled onclick="joinGame()">입장하기</button>
+  </div>
+  <div style="font-size:12px;color:var(--muted);text-align:center;line-height:1.8">
+    카메라 권한을 허용해주세요 · 엄지+검지 핀치로 물체를 잡아 반대 진영으로 옮기세요
+  </div>
+</div>
+
+<!-- 게임 화면 -->
+<div id="game">
+  <div id="hud">
+    <div class="hud-team red">
+      <div>
+        <div class="team-score red" id="redScore">0</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">🔴 빨간팀</div>
+      </div>
+      <div id="redPlayers" style="font-size:11px;color:var(--muted);margin-left:auto"></div>
+    </div>
+    <div class="hud-center">
+      <div id="timer">60</div>
+      <div id="phase-badge">대기 중</div>
+    </div>
+    <div class="hud-team blue">
+      <div style="text-align:right">
+        <div class="team-score blue" id="blueScore">0</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">파란팀 🔵</div>
+      </div>
+      <div id="bluePlayers" style="font-size:11px;color:var(--muted);margin-right:auto"></div>
+    </div>
+  </div>
+
+  <div id="main-area">
+    <div id="field-wrap">
+      <canvas id="fieldCanvas"></canvas>
+    </div>
+
+    <div id="cam-panel">
+      <div id="cam-wrap">
+        <video id="videoEl" playsinline muted></video>
+        <canvas id="handCanvas"></canvas>
+      </div>
+      <div class="cam-label" id="gestureTxt">대기 중...</div>
+
+      <div id="player-list">
+        <h3>참가자</h3>
+        <div id="playerItems"></div>
+      </div>
+
+      <button class="ctrl-btn start" id="startBtn" onclick="startGame()">▶ 게임 시작</button>
+      <button class="ctrl-btn" id="restartBtn" onclick="restartGame()" style="display:none">🔄 다시하기</button>
+    </div>
+  </div>
+</div>
+
+<!-- 결과 -->
+<div id="result-overlay">
+  <div class="result-box">
+    <div class="result-winner" id="resultWinner"></div>
+    <div style="font-size:16px;color:var(--muted);margin-bottom:8px" id="resultSub"></div>
+    <div class="result-scores">
+      <div class="rs"><div class="rs-num red" id="finalRed">0</div><div class="rs-label">🔴 빨간팀</div></div>
+      <div class="rs"><div class="rs-num blue" id="finalBlue">0</div><div class="rs-label">🔵 파란팀</div></div>
+    </div>
+  </div>
+  <button class="restart-btn" onclick="restartGame()">🔄 다시 하기</button>
+</div>
+
+<div id="toast"></div>
+
+<script>
+// ── 변수 ──────────────────────────────────────────────
+const socket = io();
+let myId = null, myTeam = null, myName = '';
+let selectedTeam = null;
+let fieldW = 1200, fieldH = 700;
+let gameData = null;
+
+const fieldCanvas = document.getElementById('fieldCanvas');
+const fCtx = fieldCanvas.getContext('2d');
+const handCanvas = document.getElementById('handCanvas');
+const hCtx = handCanvas.getContext('2d');
+const videoEl = document.getElementById('videoEl');
+
+let pinching = false;
+let cursorX = 0, cursorY = 0; // 게임 필드 좌표
+
+// ── 로비 ──────────────────────────────────────────────
+function selectTeam(t) {
+  selectedTeam = t;
+  document.querySelectorAll('.team-btn').forEach(b => b.classList.remove('selected'));
+  document.querySelector('.team-btn.' + t).classList.add('selected');
+  updateJoinBtn();
+}
+document.getElementById('nameInput').addEventListener('input', updateJoinBtn);
+function updateJoinBtn() {
+  const name = document.getElementById('nameInput').value.trim();
+  document.getElementById('joinBtn').disabled = !(name && selectedTeam);
+}
+
+function joinGame() {
+  myName = document.getElementById('nameInput').value.trim();
+  myTeam = selectedTeam;
+  socket.emit('join', { name: myName, team: myTeam });
+}
+
+socket.on('joined', ({ id, fieldW: fw, fieldH: fh }) => {
+  myId = id; fieldW = fw; fieldH = fh;
+  document.getElementById('lobby').style.display = 'none';
+  document.getElementById('game').classList.add('visible');
+  startCamera();
+  resizeField();
+});
+
+// ── 서버 이벤트 ───────────────────────────────────────
+socket.on('gameState', (data) => {
+  gameData = data;
+  render();
+  updateHUD();
+  updatePlayerList();
+
+  if (data.phase === 'result') showResult(data);
+  else document.getElementById('result-overlay').classList.remove('visible');
+});
+
+// ── HUD 업데이트 ──────────────────────────────────────
+function updateHUD() {
+  if (!gameData) return;
+  document.getElementById('redScore').textContent = gameData.redScore;
+  document.getElementById('blueScore').textContent = gameData.blueScore;
+  const t = gameData.timeLeft;
+  const timerEl = document.getElementById('timer');
+  timerEl.textContent = t;
+  timerEl.className = t <= 10 ? 'urgent' : '';
+  const phases = { waiting:'대기 중', playing:'진행 중', result:'종료' };
+  document.getElementById('phase-badge').textContent = phases[gameData.phase] || '';
+
+  document.getElementById('startBtn').style.display = gameData.phase === 'waiting' ? '' : 'none';
+  document.getElementById('restartBtn').style.display = gameData.phase === 'result' ? '' : 'none';
+
+  // 팀 인원수
+  const players = Object.values(gameData.players || {});
+  document.getElementById('redPlayers').textContent = players.filter(p=>p.team==='red').length + '명';
+  document.getElementById('bluePlayers').textContent = players.filter(p=>p.team==='blue').length + '명';
+}
+
+function updatePlayerList() {
+  if (!gameData) return;
+  const players = Object.values(gameData.players || {});
+  document.getElementById('playerItems').innerHTML = players.map(p => `
+    <div class="player-item">
+      <div class="player-dot ${p.team}"></div>
+      <span>${p.name}</span>
+      <span class="pinch-indicator ${p.pinch ? 'active' : ''}">${p.pinch ? '✊' : '✋'}</span>
+    </div>
+  `).join('');
+}
+
+// ── 게임 컨트롤 ───────────────────────────────────────
+function startGame() { socket.emit('startGame'); }
+function restartGame() { socket.emit('restartGame'); }
+
+function showResult(data) {
+  document.getElementById('result-overlay').classList.add('visible');
+  const wr = document.getElementById('resultWinner');
+  const sub = document.getElementById('resultSub');
+  if (data.winner === 'red') { wr.textContent = '🔴 빨간팀 승리!'; wr.className = 'result-winner red'; sub.textContent = '반대 진영에 더 많은 물체를 옮겼습니다'; }
+  else if (data.winner === 'blue') { wr.textContent = '🔵 파란팀 승리!'; wr.className = 'result-winner blue'; sub.textContent = '반대 진영에 더 많은 물체를 옮겼습니다'; }
+  else { wr.textContent = '⚖️ 무승부!'; wr.className = 'result-winner draw'; sub.textContent = '동점입니다'; }
+  document.getElementById('finalRed').textContent = data.redScore;
+  document.getElementById('finalBlue').textContent = data.blueScore;
+}
+
+// ── 필드 렌더링 ───────────────────────────────────────
+function resizeField() {
+  const wrap = document.getElementById('field-wrap');
+  fieldCanvas.width = wrap.clientWidth;
+  fieldCanvas.height = wrap.clientHeight;
+}
+window.addEventListener('resize', resizeField);
+
+function toScreen(gx, gy) {
+  return {
+    sx: (gx / fieldW) * fieldCanvas.width,
+    sy: (gy / fieldH) * fieldCanvas.height,
+  };
+}
+
+function render() {
+  if (!gameData) return;
+  const W = fieldCanvas.width, H = fieldCanvas.height;
+  fCtx.clearRect(0, 0, W, H);
+
+  // 배경 진영 분할
+  const midX = W / 2;
+  fCtx.fillStyle = 'rgba(239,68,68,0.06)';
+  fCtx.fillRect(0, 0, midX, H);
+  fCtx.fillStyle = 'rgba(59,130,246,0.06)';
+  fCtx.fillRect(midX, 0, W - midX, H);
+
+  // 중앙선
+  fCtx.setLineDash([8, 6]);
+  fCtx.strokeStyle = 'rgba(255,255,255,0.12)';
+  fCtx.lineWidth = 2;
+  fCtx.beginPath(); fCtx.moveTo(midX, 0); fCtx.lineTo(midX, H);
+  fCtx.stroke(); fCtx.setLineDash([]);
+
+  // 진영 라벨
+  fCtx.font = 'bold 13px Noto Sans KR, sans-serif';
+  fCtx.fillStyle = 'rgba(239,68,68,0.4)';
+  fCtx.textAlign = 'center';
+  fCtx.fillText('🔴 빨간팀 진영', midX * 0.5, 22);
+  fCtx.fillStyle = 'rgba(59,130,246,0.4)';
+  fCtx.fillText('파란팀 진영 🔵', midX + midX * 0.5, 22);
+
+  // 점수 목표 안내
+  fCtx.font = '11px Noto Sans KR, sans-serif';
+  fCtx.fillStyle = 'rgba(255,255,255,0.18)';
+  fCtx.fillText('← 빨간 물체를 여기로', midX * 0.5, H - 10);
+  fCtx.fillText('파란 물체를 여기로 →', midX + midX * 0.5, H - 10);
+
+  // 오브젝트
+  const scaleR = Math.min(W / fieldW, H / fieldH);
+  const objR = 28 * scaleR;
+
+  (gameData.objects || []).forEach(o => {
+    const { sx, sy } = toScreen(o.x, o.y);
+    const grabbed = o.grabbedBy != null;
+    const isMyObj = o.grabbedBy === myId;
+    const color = o.team === 'red' ? '#ef4444' : '#3b82f6';
+    const emoji = o.team === 'red' ? '🔴' : '🔵';
+
+    fCtx.save();
+    if (grabbed) { fCtx.shadowBlur = 20; fCtx.shadowColor = color; }
+    fCtx.beginPath();
+    fCtx.arc(sx, sy, objR + (grabbed ? 6 * scaleR : 0), 0, Math.PI * 2);
+    fCtx.fillStyle = color + (grabbed ? 'ff' : 'cc');
+    fCtx.fill();
+    fCtx.strokeStyle = isMyObj ? '#fff' : 'rgba(255,255,255,0.3)';
+    fCtx.lineWidth = isMyObj ? 2.5 : 1;
+    fCtx.stroke();
+    fCtx.restore();
+
+    // 이모지
+    fCtx.font = `${objR * 1.1}px serif`;
+    fCtx.textAlign = 'center'; fCtx.textBaseline = 'middle';
+    fCtx.fillText(emoji, sx, sy);
+  });
+
+  // 다른 플레이어 커서
+  Object.values(gameData.players || {}).forEach(p => {
+    if (p.id === myId) return;
+    const { sx, sy } = toScreen(p.cursorX, p.cursorY);
+    const c = p.team === 'red' ? '#ef4444' : '#3b82f6';
+    fCtx.save();
+    fCtx.beginPath();
+    fCtx.arc(sx, sy, p.pinch ? 14 : 9, 0, Math.PI * 2);
+    fCtx.strokeStyle = c;
+    fCtx.lineWidth = 2;
+    fCtx.stroke();
+    if (p.pinch) { fCtx.fillStyle = c + '44'; fCtx.fill(); }
+    fCtx.font = 'bold 11px Noto Sans KR, sans-serif';
+    fCtx.fillStyle = c;
+    fCtx.textAlign = 'center';
+    fCtx.textBaseline = 'bottom';
+    fCtx.fillText(p.name, sx, sy - 12);
+    fCtx.restore();
+  });
+
+  // 내 커서
+  if (myId) {
+    const { sx, sy } = toScreen(cursorX, cursorY);
+    const c = myTeam === 'red' ? '#ef4444' : '#3b82f6';
+    fCtx.save();
+    fCtx.beginPath();
+    fCtx.arc(sx, sy, pinching ? 18 : 11, 0, Math.PI * 2);
+    fCtx.strokeStyle = '#fff';
+    fCtx.lineWidth = 2.5;
+    fCtx.stroke();
+    if (pinching) { fCtx.fillStyle = c + '55'; fCtx.fill(); }
+    fCtx.font = 'bold 11px Noto Sans KR, sans-serif';
+    fCtx.fillStyle = '#fff';
+    fCtx.textAlign = 'center'; fCtx.textBaseline = 'bottom';
+    fCtx.fillText(myName + ' (나)', sx, sy - 14);
+    fCtx.restore();
+  }
+}
+
+// ── 카메라 & MediaPipe ────────────────────────────────
+function resizeHandCanvas() {
+  const wrap = document.getElementById('cam-wrap');
+  handCanvas.width = wrap.clientWidth;
+  handCanvas.height = wrap.clientHeight;
+}
+
+function startCamera() {
+  resizeHandCanvas();
+  const hands = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+  });
+  hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.5 });
+  hands.onResults(onHandResults);
+
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 } } })
+    .then(stream => {
+      videoEl.srcObject = stream;
+      videoEl.play();
+      const cam = new Camera(videoEl, {
+        onFrame: async () => { await hands.send({ image: videoEl }); },
+        width: 640, height: 480
+      });
+      cam.start();
+    })
+    .catch(e => toast('카메라 오류: ' + e.message));
+}
+
+function onHandResults(results) {
+  resizeHandCanvas();
+  const W = handCanvas.width, H = handCanvas.height;
+  hCtx.clearRect(0, 0, W, H);
+
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    pinching = false;
+    document.getElementById('gestureTxt').textContent = '손을 카메라에 보여주세요';
+    sendHand();
+    return;
+  }
+
+  const lm = results.multiHandLandmarks[0];
+  drawConnectors(hCtx, lm, HAND_CONNECTIONS, { color: 'rgba(255,255,255,0.15)', lineWidth: 1.5 });
+  drawLandmarks(hCtx, lm, { color: myTeam === 'red' ? '#ef4444' : '#3b82f6', lineWidth: 1, radius: 3 });
+
+  // 핀치 감지 (엄지4 + 검지8)
+  const t = lm[4], idx = lm[8];
+  const dist = Math.hypot(t.x - idx.x, t.y - idx.y);
+  pinching = dist < 0.065;
+
+  // 핀치 포인트 → 카메라 캔버스 좌표
+  const px = ((t.x + idx.x) / 2) * W;
+  const py = ((t.y + idx.y) / 2) * H;
+
+  // 게임 필드 좌표로 변환 (좌우 반전 포함)
+  const camNormX = 1 - (t.x + idx.x) / 2;
+  const camNormY = (t.y + idx.y) / 2;
+  cursorX = camNormX * fieldW;
+  cursorY = camNormY * fieldH;
+
+  // 핀치 시각화
+  hCtx.beginPath();
+  hCtx.arc(px, py, pinching ? 18 : 10, 0, Math.PI * 2);
+  hCtx.strokeStyle = pinching ? '#facc15' : (myTeam === 'red' ? '#ef4444' : '#3b82f6');
+  hCtx.lineWidth = 2;
+  hCtx.stroke();
+  if (pinching) { hCtx.fillStyle = 'rgba(250,204,21,0.25)'; hCtx.fill(); }
+
+  document.getElementById('gestureTxt').textContent = pinching ? '✊ 집기 중!' : '✋ 손 열림';
+  sendHand();
+}
+
+let lastSend = 0;
+function sendHand() {
+  const now = Date.now();
+  if (now - lastSend < 30) return; // 33fps throttle
+  lastSend = now;
+  if (gameData?.phase === 'playing') {
+    socket.emit('handUpdate', { pinch: pinching, cursorX, cursorY });
+  }
+}
+
+// ── 토스트 ────────────────────────────────────────────
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2500);
+}
+
+// 렌더 루프 (필드는 항상 animationFrame으로)
+function loop() { render(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
